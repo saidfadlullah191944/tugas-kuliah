@@ -1,15 +1,42 @@
 /* =====================================================================
-   1. DATA LAYER
+   1. FIREBASE INITIALIZATION & CONFIGURATION
    ===================================================================== */
-const KEYS = {
-    users:    'ws_users',
-    menus:    'ws_menus',
-    orders:   'ws_orders',
-    session:  'ws_session',
-    cart:     'ws_cart',
-    settings: 'ws_settings'
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+import { 
+    getFirestore, collection, doc, getDocs, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where 
+} from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+// ⚠️⚠️⚠️ GANTI DENGAN KONFIGURASI FIREBASE MILIK ANDA ⚠️⚠️⚠️
+// Cara mendapatkan: Buka console.firebase.google.com -> Project Settings -> General -> Your apps
+const firebaseConfig = {
+    apiKey: "AIzaSy...", 
+    authDomain: "warkop-seruput.firebaseapp.com",
+    projectId: "warkop-seruput",
+    storageBucket: "warkop-seruput.appspot.com",
+    messagingSenderId: "123456789",
+    appId: "1:123456789:web:abcdef"
 };
 
+// Deteksi apakah user masih menggunakan config palsu
+const isFirebaseConfigured = firebaseConfig.apiKey !== "AIzaSy...";
+
+let db = null;
+let app = null;
+
+if (isFirebaseConfigured) {
+    try {
+        app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+    } catch (error) {
+        console.error("Gagal inisialisasi Firebase:", error);
+    }
+} else {
+    console.warn("⚠️ Firebase belum dikonfigurasi! Website berjalan dalam Mode Offline (Local).");
+}
+
+/* =====================================================================
+   2. DATA LAYER & FALLBACK
+   ===================================================================== */
 const fmt = n => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -20,7 +47,6 @@ const fmtDate = iso => {
     catch (e) { return '-'; }
 };
 
-// DATA MENU DENGAN 12 GAMBAR LOKAL
 const DEFAULT_MENUS = [
     { id:'m1',  name:'Toraja Sesean Sapan',        desc:'Aroma rempah & coklat, dari ketinggian Sesean.', price:25000, image:'01_toraja_sesean_sapan.jpg' },
     { id:'m2',  name:'Kopi Palopo Malino',         desc:'Sejuknya Malino, rasanya bold dan bersih.',      price:22000, image:'02_kopi_palopo_malino.jpg' },
@@ -42,53 +68,115 @@ const DEFAULT_USERS = [
 ];
 
 const DEFAULT_SETTINGS = {
-    bsiName:      'BSI',
-    bsiAccount:   '7331717163',
-    bsiHolder:    'Warkop Seruput',
-    bankName:     'BRI',
-    bankAccount:  '760301019913538',
-    bankHolder:   'Warkop Seruput',
-    waNumber:     '6282355551946'
+    bsiName: 'BSI', bsiAccount: '7331717163', bsiHolder: 'Warkop Seruput',
+    bankName: 'BRI', bankAccount: '760301019913538', bankHolder: 'Warkop Seruput',
+    waNumber: '6282355551946'
 };
 
-const read  = (k, fb) => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch (e) { return fb; } };
-const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
-
-function initStore() {
-    let menus = read(KEYS.menus, null);
-    if (!menus || !menus[0] || !menus[0].hasOwnProperty('image') || (menus[8] && menus[8].image.includes('placehold.co'))) {
-        localStorage.setItem(KEYS.menus, JSON.stringify(DEFAULT_MENUS));
-    }
-    if (!localStorage.getItem(KEYS.users))    localStorage.setItem(KEYS.users, JSON.stringify(DEFAULT_USERS));
-    if (!localStorage.getItem(KEYS.orders))   localStorage.setItem(KEYS.orders, '[]');
-    if (!localStorage.getItem(KEYS.cart))     localStorage.setItem(KEYS.cart, '[]');
-    if (!localStorage.getItem(KEYS.settings)) localStorage.setItem(KEYS.settings, JSON.stringify(DEFAULT_SETTINGS));
-}
-
-const getUsers    = () => read(KEYS.users, []);
-const setUsers    = v  => write(KEYS.users, v);
-const getMenus    = () => read(KEYS.menus, []);
-const setMenus    = v  => write(KEYS.menus, v);
-const getOrders   = () => read(KEYS.orders, []);
-const getCart     = () => read(KEYS.cart, []);
-const setCart     = v  => write(KEYS.cart, v);
-const getSettings = () => Object.assign({}, DEFAULT_SETTINGS, read(KEYS.settings, {}));
-const setSettings = v  => write(KEYS.settings, v);
-
-function saveOrders(orders) {
-    try { write(KEYS.orders, orders); } 
-    catch (err) {
-        const trimmed = orders.map((o, i) => i === orders.length - 1 ? o : Object.assign({}, o, { payment: Object.assign({}, o.payment, { proof: null }) }));
-        try { write(KEYS.orders, trimmed); showToast('⚠️ Penyimpanan penuh — bukti bayar lama dibersihkan'); } 
-        catch (e2) { showToast('❌ Gagal menyimpan pesanan'); }
-    }
-}
-
-initStore();
-let session = read(KEYS.session, null);
+// Variabel Global Data
+let session = JSON.parse(localStorage.getItem('ws_session')) || null;
+let globalMenus = [];
+let globalOrders = [];
+let globalSettings = DEFAULT_SETTINGS;
 
 /* =====================================================================
-   2. UTIL UI
+   3. INISIALISASI DATA & REAL-TIME LISTENERS
+   ===================================================================== */
+// Fungsi untuk menjalankan aplikasi jika Firebase TIDAK dikonfigurasi (Mode Offline)
+function runOfflineMode() {
+    globalMenus = DEFAULT_MENUS;
+    globalSettings = DEFAULT_SETTINGS;
+    globalOrders = JSON.parse(localStorage.getItem('ws_orders_local')) || [];
+    
+    renderMenuCards();
+    syncInfoCards();
+    
+    // Sinkronisasi lokal untuk pesanan
+    window.addEventListener('storage', (e) => {
+        if (e.key === 'ws_orders_local') {
+            globalOrders = JSON.parse(e.newValue) || [];
+            if (document.getElementById('ordersModal').classList.contains('open')) renderMyOrders();
+            if (adminOverlay.classList.contains('open') && !panelOrders.hidden) renderAdminOrders();
+        }
+    });
+}
+
+// Jika Firebase dikonfigurasi, jalankan sistem online
+if (db) {
+    async function initFirebaseDB() {
+        try {
+            const usersSnap = await getDocs(collection(db, "users"));
+            if (usersSnap.empty) {
+                for (let u of DEFAULT_USERS) await setDoc(doc(db, "users", u.username), u);
+            }
+
+            const menusSnap = await getDocs(collection(db, "menus"));
+            if (menusSnap.empty) {
+                for (let m of DEFAULT_MENUS) await setDoc(doc(db, "menus", m.id), m);
+            }
+
+            const settingsRef = doc(db, "settings", "warkop_config");
+            const settingsSnap = await getDoc(settingsRef);
+            if (!settingsSnap.exists()) {
+                await setDoc(settingsRef, DEFAULT_SETTINGS);
+            }
+        } catch (error) {
+            console.error("Gagal inisialisasi database. Beralih ke Mode Offline.", error);
+            runOfflineMode();
+        }
+    }
+    initFirebaseDB();
+
+    // Sinkronisasi Menu
+    onSnapshot(collection(db, "menus"), (snapshot) => {
+        if (!snapshot.empty) {
+            globalMenus = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            renderMenuCards();
+            if (session && session.role === 'admin' && !panelMenu.hidden) renderAdminMenu();
+        }
+    }, (error) => {
+        console.error("Gagal memuat menu:", error);
+        if (globalMenus.length === 0) runOfflineMode();
+    });
+
+    // Sinkronisasi Pengaturan
+    onSnapshot(doc(db, "settings", "warkop_config"), (doc) => {
+        if (doc.exists()) {
+            globalSettings = doc.data();
+            syncInfoCards();
+            if (payInstrOrderId) {
+                const order = globalOrders.find(o => o.id === payInstrOrderId);
+                if (order) renderPayInstructions(order);
+            }
+        }
+    });
+
+    // Sinkronisasi Pesanan
+    onSnapshot(collection(db, "orders"), (snapshot) => {
+        globalOrders = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        globalOrders.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+        if (session) {
+            if (session.role === 'admin' && adminOverlay.classList.contains('open')) {
+                if (!panelOrders.hidden) renderAdminOrders();
+                if (!panelReport.hidden) renderAdminReport();
+            }
+            if (session.role === 'customer' && document.getElementById('ordersModal').classList.contains('open')) {
+                renderMyOrders();
+            }
+        }
+        if (payInstrOrderId) {
+            const updatedOrder = globalOrders.find(o => o.id === payInstrOrderId);
+            if (updatedOrder) renderPayInstructions(updatedOrder);
+        }
+    });
+} else {
+    // Jalankan mode offline jika config palsu
+    runOfflineMode();
+}
+
+/* =====================================================================
+   4. UTIL UI
    ===================================================================== */
 let toastTimer = null;
 function showToast(msg) {
@@ -122,7 +210,7 @@ document.addEventListener('click', e => {
 });
 
 function syncInfoCards() {
-    const s = getSettings();
+    const s = globalSettings;
     const bsiNum = document.getElementById('infoRekBsi');
     const briNum = document.getElementById('infoRek');
     const cbsi = document.getElementById('copyBsi');
@@ -134,7 +222,7 @@ function syncInfoCards() {
 }
 
 /* =====================================================================
-   3. AUTH
+   5. AUTHENTICATION
    ===================================================================== */
 let authMode = 'login';
 const authBtn    = document.getElementById('authBtn');
@@ -192,32 +280,65 @@ userMenu.querySelectorAll('button[data-act]').forEach(btn => {
     });
 });
 
-authForm.addEventListener('submit', e => {
+authForm.addEventListener('submit', async e => {
     e.preventDefault();
     const username = authUser.value.trim().toLowerCase();
     const password = authPass.value;
-    const users = getUsers();
+    
     if (!username || !password) { showToast('⚠️ Username dan password wajib diisi'); return; }
+    authSubmit.disabled = true;
+    authSubmit.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Memproses...';
 
-    if (authMode === 'login') {
-        const found = users.find(u => u.username === username && u.password === password);
-        if (!found) { showToast('❌ Username atau password salah'); return; }
-        loginAs(found);
-    } else {
-        const name = regName.value.trim();
-        if (!name) { showToast('⚠️ Nama lengkap wajib diisi'); return; }
-        if (password.length < 6) { showToast('⚠️ Password minimal 6 karakter'); return; }
-        if (users.some(u => u.username === username)) { showToast('❌ Username sudah dipakai'); return; }
-        const newUser = { username, password, name, role: 'customer' };
-        users.push(newUser);
-        setUsers(users);
-        loginAs(newUser);
+    try {
+        if (db) {
+            // Login via Firebase
+            if (authMode === 'login') {
+                const q = query(collection(db, "users"), where("username", "==", username), where("password", "==", password));
+                const snap = await getDocs(q);
+                if (snap.empty) throw new Error('Username atau password salah');
+                loginAs(snap.docs[0].data());
+            } else {
+                const name = regName.value.trim();
+                if (!name) throw new Error('Nama lengkap wajib diisi');
+                if (password.length < 6) throw new Error('Password minimal 6 karakter');
+                const q = query(collection(db, "users"), where("username", "==", username));
+                const snap = await getDocs(q);
+                if (!snap.empty) throw new Error('Username sudah dipakai');
+
+                const newUser = { username, password, name, role: 'customer' };
+                await setDoc(doc(db, "users", username), newUser);
+                loginAs(newUser);
+            }
+        } else {
+            // Login via LocalStorage (Mode Offline)
+            let localUsers = JSON.parse(localStorage.getItem('ws_users_local')) || DEFAULT_USERS;
+            if (authMode === 'login') {
+                const found = localUsers.find(u => u.username === username && u.password === password);
+                if (!found) throw new Error('Username atau password salah');
+                loginAs(found);
+            } else {
+                const name = regName.value.trim();
+                if (!name) throw new Error('Nama lengkap wajib diisi');
+                if (password.length < 6) throw new Error('Password minimal 6 karakter');
+                if (localUsers.some(u => u.username === username)) throw new Error('Username sudah dipakai');
+                
+                const newUser = { username, password, name, role: 'customer' };
+                localUsers.push(newUser);
+                localStorage.setItem('ws_users_local', JSON.stringify(localUsers));
+                loginAs(newUser);
+            }
+        }
+    } catch (err) {
+        showToast(`❌ ${err.message}`);
+    } finally {
+        authSubmit.disabled = false;
+        authSubmit.innerHTML = authMode === 'register' ? '<i class="fas fa-user-plus"></i> Daftar Sekarang' : '<i class="fas fa-right-to-bracket"></i> Masuk';
     }
 });
 
 function loginAs(user) {
     session = { username: user.username, name: user.name, role: user.role };
-    write(KEYS.session, session);
+    localStorage.setItem('ws_session', JSON.stringify(session));
     updateAuthUI();
     closeModal('loginModal');
     showToast(`☕ Selamat datang, ${user.name.split(' ')[0]}!`);
@@ -225,19 +346,23 @@ function loginAs(user) {
 
 function logout() {
     session = null;
-    localStorage.removeItem(KEYS.session);
+    localStorage.removeItem('ws_session');
     updateAuthUI();
     showToast('👋 Kamu sudah keluar');
 }
 
 /* =====================================================================
-   4. MENU PELANGGAN
+   6. MENU PELANGGAN
    ===================================================================== */
 const menuContainer = document.getElementById('menuContainer');
 
 function renderMenuCards() {
-    const menus = getMenus();
-    menuContainer.innerHTML = menus.map(item => {
+    if (globalMenus.length === 0) {
+        menuContainer.innerHTML = `<div style="text-align:center; grid-column:1/-1; color:#EBD6B5; padding:2rem;">Memuat menu...</div>`;
+        return;
+    }
+    
+    menuContainer.innerHTML = globalMenus.map(item => {
         const bgImage = item.image || 'https://placehold.co/400x300/235B4F/D6B17E?text=Kopi';
         return `
         <div class="menu-card" data-id="${esc(item.id)}" style="background-image: url('${esc(bgImage)}')">
@@ -254,7 +379,7 @@ function renderMenuCards() {
 }
 
 /* =====================================================================
-   5. KERANJANG
+   7. KERANJANG (LOCALSTORAGE)
    ===================================================================== */
 const cartBtn      = document.getElementById('cartBtn');
 const cartCountEl  = document.getElementById('cartCount');
@@ -265,8 +390,11 @@ const checkoutBtn  = document.getElementById('checkoutBtn');
 const checkoutHint = document.getElementById('checkoutHint');
 const orderNoteEl  = document.getElementById('orderNote');
 
+const getCart = () => JSON.parse(localStorage.getItem('ws_cart')) || [];
+const setCart = (cart) => localStorage.setItem('ws_cart', JSON.stringify(cart));
+
 function addToCart(id) {
-    const menu = getMenus().find(m => m.id === id);
+    const menu = globalMenus.find(m => m.id === id);
     if (!menu) return;
     const cart = getCart();
     const found = cart.find(c => c.id === id);
@@ -345,7 +473,7 @@ cartItemsEl.addEventListener('click', e => {
 cartBtn.addEventListener('click', () => { renderCart(); openModal('cartModal'); });
 
 /* =====================================================================
-   6. PEMBAYARAN (TRANSFER BSI & BRI)
+   8. PEMBAYARAN
    ===================================================================== */
 const payOpts       = document.getElementById('payOpts');
 const payTotalEl    = document.getElementById('payTotal');
@@ -366,7 +494,7 @@ function openPaymentModal() {
     payItemCount.textContent = `${count} item`;
     payTotalEl.textContent = fmt(cartTotalValue());
 
-    const s = getSettings();
+    const s = globalSettings;
     const bsiHint = document.getElementById('payBsiHint');
     if (bsiHint) bsiHint.textContent = `${s.bsiAccount} • a.n. ${s.bsiHolder}`;
     payBriHint.textContent = `${s.bankAccount} • a.n. ${s.bankHolder}`;
@@ -384,13 +512,16 @@ function selectMethod(method) {
 payOpts.addEventListener('click', e => { const opt = e.target.closest('.pay-opt'); if (opt) selectMethod(opt.dataset.method); });
 checkoutBtn.addEventListener('click', openPaymentModal);
 
-document.getElementById('createOrderBtn').addEventListener('click', () => {
+document.getElementById('createOrderBtn').addEventListener('click', async () => {
     if (!session) { closeModal('paymentModal'); openLogin(); return; }
     const cart = getCart();
     if (!cart.length) { showToast('🛒 Keranjang masih kosong'); return; }
 
-    const order = {
-        id: newOrderId(),
+    const btn = document.getElementById('createOrderBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Membuat Pesanan...';
+
+    const orderData = {
         user: session.username,
         name: session.name,
         items: cart.map(c => ({ id: c.id, name: c.name, price: c.price, qty: c.qty })),
@@ -401,44 +532,53 @@ document.getElementById('createOrderBtn').addEventListener('click', () => {
         createdAt: new Date().toISOString()
     };
 
-    const orders = getOrders();
-    orders.push(order);
-    saveOrders(orders);
-
-    setCart([]);
-    orderNoteEl.value = '';
-    updateCartUI();
-
-    closeModal('paymentModal');
-    showToast(`🧾 Pesanan ${order.id} dibuat — lanjut bayar`);
-    openPayInstructions(order.id);
-    
-    // Jika admin sedang buka dashboard di tab lain, trigger update
-    localStorage.setItem('ws_refresh_trigger', Date.now());
+    try {
+        if (db) {
+            const docRef = await addDoc(collection(db, "orders"), orderData);
+            const customId = 'WS-' + docRef.id.slice(-4).toUpperCase();
+            await updateDoc(doc(db, "orders", docRef.id), { displayId: customId });
+            setCart([]);
+            orderNoteEl.value = '';
+            updateCartUI();
+            closeModal('paymentModal');
+            showToast(`🧾 Pesanan ${customId} dibuat — lanjut bayar`);
+            openPayInstructions(docRef.id);
+        } else {
+            // Simpan lokal (Mode Offline)
+            orderData.id = 'WS-' + Date.now().toString().slice(-4);
+            orderData.displayId = orderData.id;
+            globalOrders.push(orderData);
+            localStorage.setItem('ws_orders_local', JSON.stringify(globalOrders));
+            setCart([]);
+            orderNoteEl.value = '';
+            updateCartUI();
+            closeModal('paymentModal');
+            showToast(`🧾 Pesanan ${orderData.id} dibuat — lanjut bayar`);
+            openPayInstructions(orderData.id);
+        }
+    } catch (error) {
+        showToast('❌ Gagal membuat pesanan: ' + error.message);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-receipt"></i> Buat Pesanan';
+    }
 });
 
-function newOrderId() {
-    const orders = getOrders();
-    let n = orders.length + 1;
-    let id = 'WS-' + String(n).padStart(3, '0');
-    while (orders.some(o => o.id === id)) { n++; id = 'WS-' + String(n).padStart(3, '0'); }
-    return id;
-}
-
-function openPayInstructions(orderId) {
-    const order = getOrders().find(o => o.id === orderId);
+function openPayInstructions(firebaseDocId) {
+    const order = globalOrders.find(o => o.id === firebaseDocId);
     if (!order) return;
-    payInstrOrderId = orderId;
+    payInstrOrderId = firebaseDocId;
     pendingProof = null;
     renderPayInstructions(order);
     openModal('payInstrModal');
 }
 
 function renderPayInstructions(order) {
-    const s = getSettings();
+    const s = globalSettings;
     const isBsi = order.payment.method !== 'bri';
     const paid = order.payment.status === 'lunas';
     const waiting = order.payment.status === 'menunggu';
+    const displayId = order.displayId || ('WS-' + order.id.slice(-4).toUpperCase());
 
     const bankShort = isBsi ? (s.bsiName || 'BSI') : s.bankName;
     const acc       = isBsi ? s.bsiAccount : s.bankAccount;
@@ -446,7 +586,7 @@ function renderPayInstructions(order) {
 
     const header = `
         <div class="sum-row" style="margin-bottom:.5rem">
-            <span>Pesanan <strong style="color:#E8C996">${esc(order.id)}</strong></span>
+            <span>Pesanan <strong style="color:#E8C996">${esc(displayId)}</strong></span>
             <strong style="font-size:1.25rem">${fmt(order.total)}</strong>
         </div>
         <p class="modal-sub" style="margin-bottom:.9rem">
@@ -510,28 +650,37 @@ function renderPayInstructions(order) {
     }
 
     const paidBtn = document.getElementById('alreadyPaidBtn');
-    if (paidBtn) paidBtn.addEventListener('click', () => markAsPaid(order.id));
+    if (paidBtn) paidBtn.addEventListener('click', () => markAsPaid(payInstrOrderId));
 }
 
-function markAsPaid(orderId) {
-    const orders = getOrders();
-    const order = orders.find(o => o.id === orderId);
+async function markAsPaid(id) {
+    const order = globalOrders.find(o => o.id === id);
     if (!order) return;
 
-    order.payment.status = 'menunggu';
-    order.payment.proof = pendingProof || order.payment.proof || null;
-    order.payment.paidAt = new Date().toISOString();
-    order.updatedAt = new Date().toISOString();
+    const btn = document.getElementById('alreadyPaidBtn');
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Mengirim...'; }
 
-    saveOrders(orders);
-    pendingProof = null;
-    renderPayInstructions(order);
-    showToast('✅ Terima kasih! Menunggu konfirmasi admin');
-    
-    // Trigger refresh for admin
-    localStorage.setItem('ws_refresh_trigger', Date.now());
-    
-    if (session) renderMyOrders();
+    try {
+        if (db) {
+            await updateDoc(doc(db, "orders", id), {
+                'payment.status': 'menunggu',
+                'payment.proof': pendingProof || order.payment.proof || null,
+                'payment.paidAt': new Date().toISOString(),
+                'updatedAt': new Date().toISOString()
+            });
+        } else {
+            order.payment.status = 'menunggu';
+            order.payment.proof = pendingProof || order.payment.proof || null;
+            order.payment.paidAt = new Date().toISOString();
+            localStorage.setItem('ws_orders_local', JSON.stringify(globalOrders));
+            renderPayInstructions(order);
+        }
+        pendingProof = null;
+        showToast('✅ Terima kasih! Menunggu konfirmasi admin');
+    } catch (e) {
+        showToast('❌ Gagal mengirim bukti: ' + e.message);
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-check"></i> Saya Sudah Bayar'; }
+    }
 }
 
 function compressImage(file, maxW = 700, quality = .65) {
@@ -556,7 +705,7 @@ function compressImage(file, maxW = 700, quality = .65) {
 }
 
 /* =====================================================================
-   7. STATUS PESANAN PELANGGAN
+   9. STATUS PESANAN PELANGGAN
    ===================================================================== */
 const myOrdersEl = document.getElementById('myOrders');
 
@@ -576,7 +725,6 @@ const PAY_METHOD = { bsi: 'Transfer BSI', bri: 'Transfer BRI', qris: 'Transfer B
 function trackHTML(o) {
     if (o.status === 'batal') return `<div class="cancel-note"><i class="fas fa-circle-xmark"></i> Pesanan ini dibatalkan oleh warkop.</div>`;
     
-    // Menentukan index status: 0 = Bayar, 1 = Dibuat, 2 = Selesai
     let idx = 0;
     if (o.status === 'diproses') idx = 1;
     if (o.status === 'selesai') idx = 2;
@@ -602,18 +750,20 @@ function openMyOrders() {
 
 function renderMyOrders() {
     if (!session) return;
-    const orders = getOrders().filter(o => o.user === session.username).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const myOrders = globalOrders.filter(o => o.user === session.username);
 
-    if (!orders.length) {
+    if (!myOrders.length) {
         myOrdersEl.innerHTML = `<div class="empty-state"><i class="fas fa-receipt"></i>Belum ada pesanan.<br>Yuk pesan kopi pertamamu!</div>`;
         return;
     }
 
-    myOrdersEl.innerHTML = orders.map(o => `
+    myOrdersEl.innerHTML = myOrders.map(o => {
+        const displayId = o.displayId || ('WS-' + o.id.slice(-4).toUpperCase());
+        return `
         <div class="order-card">
             <div class="oc-head">
                 <div>
-                    <strong>${esc(o.id)}</strong>
+                    <strong>${esc(displayId)}</strong>
                     <div class="oc-date">${fmtDate(o.createdAt)}</div>
                 </div>
                 <span class="status ${esc(o.status)}">${STATUS_LABEL[o.status] || o.status}</span>
@@ -636,7 +786,7 @@ function renderMyOrders() {
             </div>
             ${trackHTML(o)}
         </div>
-    `).join('');
+    `}).join('');
 }
 
 myOrdersEl.addEventListener('click', e => {
@@ -647,7 +797,7 @@ myOrdersEl.addEventListener('click', e => {
 });
 
 /* =====================================================================
-   8. DASHBOARD ADMIN
+   10. DASHBOARD ADMIN
    ===================================================================== */
 const adminOverlay  = document.getElementById('adminOverlay');
 const panelOrders   = document.getElementById('panel-orders');
@@ -678,19 +828,17 @@ function switchAdminTab(tab) {
     if (tab === 'settings') renderAdminSettings();
 }
 
-/* ---------- 8a. Kelola Pesanan & Verifikasi Pembayaran ---------- */
+/* ---------- 10a. Kelola Pesanan ---------- */
 function renderAdminOrders() {
-    const orders = getOrders().slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-    if (!orders.length) {
+    if (!globalOrders.length) {
         panelOrders.innerHTML = `<div class="admin-card"><div class="empty-state"><i class="fas fa-receipt"></i>Belum ada pesanan masuk.</div></div>`;
         return;
     }
 
     const counts = {
-        belum: orders.filter(o => o.payment.status === 'belum').length,
-        menunggu: orders.filter(o => o.payment.status === 'menunggu').length,
-        lunas: orders.filter(o => o.payment.status === 'lunas').length
+        belum: globalOrders.filter(o => o.payment.status === 'belum').length,
+        menunggu: globalOrders.filter(o => o.payment.status === 'menunggu').length,
+        lunas: globalOrders.filter(o => o.payment.status === 'lunas').length
     };
 
     panelOrders.innerHTML = `
@@ -715,9 +863,11 @@ function renderAdminOrders() {
                         </tr>
                     </thead>
                     <tbody>
-                        ${orders.map(o => `
+                        ${globalOrders.map(o => {
+                            const displayId = o.displayId || ('WS-' + o.id.slice(-4).toUpperCase());
+                            return `
                             <tr>
-                                <td><strong>${esc(o.id)}</strong><br><span class="muted">${fmtDate(o.createdAt)}</span></td>
+                                <td><strong>${esc(displayId)}</strong><br><span class="muted">${fmtDate(o.createdAt)}</span></td>
                                 <td>${esc(o.name)}<br><span class="muted">@${esc(o.user)}</span></td>
                                 <td>
                                     ${o.items.map(i => `${esc(i.name)} × ${i.qty}`).join('<br>')}
@@ -740,40 +890,75 @@ function renderAdminOrders() {
                                     </select>
                                 </td>
                             </tr>
-                        `).join('')}
+                        `}).join('')}
                     </tbody>
                 </table>
             </div>
             <p class="muted" style="margin-top:.8rem">
-                💡 Klik <strong>Tandai Lunas</strong> setelah dana transfer masuk. Status pesanan akan otomatis berubah ke <em>Sedang Dibuat</em>. Anda juga bisa mengubah status secara manual melalui dropdown.
+                💡 Klik <strong>Tandai Lunas</strong> setelah dana transfer masuk. Status pesanan akan otomatis berubah ke <em>Sedang Dibuat</em>.
             </p>
         </div>
     `;
 }
 
-panelOrders.addEventListener('change', e => {
+panelOrders.addEventListener('change', async e => {
     if (!e.target.classList.contains('status-select')) return;
     const id = e.target.dataset.id;
-    const orders = getOrders();
-    const order = orders.find(o => o.id === id);
-    if (!order) return;
-    order.status = e.target.value;
-    order.updatedAt = new Date().toISOString();
-    saveOrders(orders);
-    showToast(`✅ Status ${id} → ${STATUS_LABEL[order.status]}`);
-    renderAdminOrders();
+    const newStatus = e.target.value;
     
-    // Trigger refresh for customer in other tabs
-    localStorage.setItem('ws_refresh_trigger', Date.now());
+    try {
+        if (db) {
+            await updateDoc(doc(db, "orders", id), {
+                status: newStatus,
+                updatedAt: new Date().toISOString()
+            });
+        } else {
+            const order = globalOrders.find(o => o.id === id);
+            order.status = newStatus;
+            localStorage.setItem('ws_orders_local', JSON.stringify(globalOrders));
+            renderAdminOrders();
+        }
+        showToast(`✅ Status diperbarui → ${STATUS_LABEL[newStatus]}`);
+    } catch (error) {
+        showToast('❌ Gagal update status: ' + error.message);
+    }
 });
 
-panelOrders.addEventListener('click', e => {
+panelOrders.addEventListener('click', async e => {
     const payBtn = e.target.closest('[data-markpaid]');
-    if (payBtn) { markOrderPaid(payBtn.dataset.markpaid); return; }
+    if (payBtn) {
+        const id = payBtn.dataset.markpaid;
+        payBtn.disabled = true;
+        payBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+        try {
+            const order = globalOrders.find(o => o.id === id);
+            if (db) {
+                const updates = {
+                    'payment.status': 'lunas',
+                    'payment.paidAt': new Date().toISOString(),
+                    'updatedAt': new Date().toISOString()
+                };
+                if (order.status === 'menunggu_bayar') updates.status = 'diproses';
+                await updateDoc(doc(db, "orders", id), updates);
+            } else {
+                order.payment.status = 'lunas';
+                order.payment.paidAt = new Date().toISOString();
+                if (order.status === 'menunggu_bayar') order.status = 'diproses';
+                localStorage.setItem('ws_orders_local', JSON.stringify(globalOrders));
+                renderAdminOrders();
+            }
+            showToast(`💰 Pesanan ditandai LUNAS & Sedang Dibuat`);
+        } catch (error) {
+            showToast('❌ Gagal: ' + error.message);
+            payBtn.disabled = false;
+            payBtn.innerHTML = '<i class="fas fa-check"></i> Tandai Lunas';
+        }
+        return;
+    }
 
     const thumb = e.target.closest('[data-proof]');
     if (thumb) {
-        const order = getOrders().find(o => o.id === thumb.dataset.proof);
+        const order = globalOrders.find(o => o.id === thumb.dataset.proof);
         if (order && order.payment.proof) {
             document.getElementById('imgModalSrc').src = order.payment.proof;
             openModal('imgModal');
@@ -781,23 +966,7 @@ panelOrders.addEventListener('click', e => {
     }
 });
 
-function markOrderPaid(orderId) {
-    const orders = getOrders();
-    const order = orders.find(o => o.id === orderId);
-    if (!order) return;
-    order.payment.status = 'lunas';
-    order.payment.paidAt = order.payment.paidAt || new Date().toISOString();
-    if (order.status === 'menunggu_bayar') order.status = 'diproses'; // Otomatis masuk proses
-    order.updatedAt = new Date().toISOString();
-    saveOrders(orders);
-    showToast(`💰 ${orderId} ditandai LUNAS & Sedang Dibuat`);
-    renderAdminOrders();
-    
-    // Trigger refresh for customer in other tabs
-    localStorage.setItem('ws_refresh_trigger', Date.now());
-}
-
-/* ---------- 8b. Kelola Menu ---------- */
+/* ---------- 10b. Kelola Menu ---------- */
 const mName  = document.getElementById('mName');
 const mDesc  = document.getElementById('mDesc');
 const mPrice = document.getElementById('mPrice');
@@ -806,12 +975,11 @@ const mId    = document.getElementById('mId');
 const menuFormTitle = document.getElementById('menuFormTitle');
 
 function renderAdminMenu() {
-    const menus = getMenus();
     const table = document.getElementById('menuTable');
     table.innerHTML = `
         <thead><tr><th>Menu</th><th>Deskripsi</th><th>Harga</th><th style="text-align:right">Aksi</th></tr></thead>
         <tbody>
-            ${menus.map(m => `
+            ${globalMenus.map(m => `
                 <tr>
                     <td>
                         <img src="${esc(m.image || 'https://placehold.co/50x50/235B4F/D6B17E?text=Kopi')}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;margin-right:.5rem;vertical-align:middle">
@@ -837,7 +1005,7 @@ function renderAdminMenu() {
 }
 
 function startEditMenu(id) {
-    const menu = getMenus().find(m => m.id === id);
+    const menu = globalMenus.find(m => m.id === id);
     if (!menu) return;
     mId.value = menu.id;
     mName.value = menu.name;
@@ -855,7 +1023,7 @@ function resetMenuForm() {
 
 document.getElementById('resetMenuBtn').addEventListener('click', resetMenuForm);
 
-document.getElementById('saveMenuBtn').addEventListener('click', () => {
+document.getElementById('saveMenuBtn').addEventListener('click', async () => {
     const name = mName.value.trim();
     const desc = mDesc.value.trim();
     const price = Number(mPrice.value);
@@ -864,43 +1032,66 @@ document.getElementById('saveMenuBtn').addEventListener('click', () => {
     if (!name) { showToast('⚠️ Nama menu wajib diisi'); return; }
     if (!price || price <= 0) { showToast('⚠️ Harga harus lebih dari 0'); return; }
 
-    const menus = getMenus();
-    const editId = mId.value;
+    const btn = document.getElementById('saveMenuBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Menyimpan...';
 
-    if (editId) {
-        const menu = menus.find(m => m.id === editId);
-        if (menu) { menu.name = name; menu.desc = desc; menu.price = price; menu.image = image; }
-        showToast('✅ Menu diperbarui');
-    } else {
-        menus.push({ id: 'm' + Date.now().toString(36), name, desc, price, image });
-        showToast('✅ Menu baru ditambahkan');
+    try {
+        const editId = mId.value;
+        if (db) {
+            if (editId) {
+                await updateDoc(doc(db, "menus", editId), { name, desc, price, image });
+            } else {
+                const newId = 'm' + Date.now().toString(36);
+                await setDoc(doc(db, "menus", newId), { name, desc, price, image });
+            }
+        } else {
+            if (editId) {
+                const menu = globalMenus.find(m => m.id === editId);
+                Object.assign(menu, { name, desc, price, image });
+            } else {
+                globalMenus.push({ id: 'm' + Date.now().toString(36), name, desc, price, image });
+            }
+            renderMenuCards();
+            renderAdminMenu();
+        }
+        resetMenuForm();
+        showToast('✅ Menu disimpan');
+    } catch (error) {
+        showToast('❌ Gagal menyimpan menu: ' + error.message);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-floppy-disk"></i> Simpan Menu';
     }
-
-    setMenus(menus);
-    resetMenuForm();
-    renderAdminMenu();
-    renderMenuCards();
 });
 
-function deleteMenu(id) {
-    const menu = getMenus().find(m => m.id === id);
+async function deleteMenu(id) {
+    const menu = globalMenus.find(m => m.id === id);
     if (!menu) return;
     if (!confirm(`Hapus menu "${menu.name}"?`)) return;
-    setMenus(getMenus().filter(m => m.id !== id));
-    setCart(getCart().filter(c => c.id !== id));
-    updateCartUI();
-    renderAdminMenu();
-    renderMenuCards();
-    showToast('🗑️ Menu dihapus');
+    
+    try {
+        if (db) {
+            await deleteDoc(doc(db, "menus", id));
+        } else {
+            globalMenus = globalMenus.filter(m => m.id !== id);
+            setCart(getCart().filter(c => c.id !== id));
+            updateCartUI();
+            renderMenuCards();
+            renderAdminMenu();
+        }
+        showToast('🗑️ Menu dihapus');
+    } catch (error) {
+        showToast('❌ Gagal menghapus: ' + error.message);
+    }
 }
 
-/* ---------- 8c. Laporan Penjualan ---------- */
+/* ---------- 10c. Laporan Penjualan ---------- */
 function renderAdminReport() {
-    const orders = getOrders();
-    const valid = orders.filter(o => o.status !== 'batal');
-    const lunas = orders.filter(o => o.payment.status === 'lunas');
-    const belum = orders.filter(o => o.payment.status === 'belum');
-    const menunggu = orders.filter(o => o.payment.status === 'menunggu');
+    const valid = globalOrders.filter(o => o.status !== 'batal');
+    const lunas = globalOrders.filter(o => o.payment.status === 'lunas');
+    const belum = globalOrders.filter(o => o.payment.status === 'belum');
+    const menunggu = globalOrders.filter(o => o.payment.status === 'menunggu');
 
     const pendapatan = lunas.reduce((s, o) => s + o.total, 0);
     const nilaiPending = menunggu.reduce((s, o) => s + o.total, 0);
@@ -923,14 +1114,14 @@ function renderAdminReport() {
     const maxQty = items.length ? items[0].qty : 1;
     const totalQty = items.reduce((s, i) => s + i.qty, 0);
 
-    if (!orders.length) {
+    if (!globalOrders.length) {
         panelReport.innerHTML = `<div class="admin-card"><div class="empty-state"><i class="fas fa-chart-simple"></i>Belum ada data penjualan.<br>Laporan muncul setelah ada pesanan.</div></div>`;
         return;
     }
 
     panelReport.innerHTML = `
         <div class="stat-grid">
-            <div class="stat-card"><i class="fas fa-receipt"></i><small>Total Pesanan</small><strong>${orders.length}</strong></div>
+            <div class="stat-card"><i class="fas fa-receipt"></i><small>Total Pesanan</small><strong>${globalOrders.length}</strong></div>
             <div class="stat-card"><i class="fas fa-circle-check"></i><small>Lunas</small><strong>${lunas.length}</strong></div>
             <div class="stat-card"><i class="fas fa-sack-dollar"></i><small>Pendapatan (Lunas)</small><strong>${fmt(pendapatan)}</strong></div>
             <div class="stat-card"><i class="fas fa-hourglass-half"></i><small>Menunggu Konfirmasi</small><strong>${fmt(nilaiPending)}</strong></div>
@@ -981,9 +1172,9 @@ function renderAdminReport() {
     `;
 }
 
-/* ---------- 8d. Pengaturan Admin ---------- */
+/* ---------- 10d. Pengaturan Admin ---------- */
 function renderAdminSettings() {
-    const s = getSettings();
+    const s = globalSettings;
     panelSettings.innerHTML = `
         <div class="admin-card">
             <h4>Pengaturan Transfer Bank</h4>
@@ -1016,31 +1207,48 @@ function renderAdminSettings() {
     const briAcc  = document.getElementById('setBankAccount');
     const briHold = document.getElementById('setBankHolder');
 
-    document.getElementById('savePaymentSettings').addEventListener('click', () => {
+    document.getElementById('savePaymentSettings').addEventListener('click', async () => {
         if (!bsiAcc.value.trim() || !bsiHold.value.trim() || !briAcc.value.trim() || !briHold.value.trim()) {
             showToast('⚠️ Semua data bank wajib diisi'); return;
         }
-        const cur = getSettings();
-        cur.bsiAccount  = bsiAcc.value.trim();
-        cur.bsiHolder   = bsiHold.value.trim();
-        cur.bankAccount = briAcc.value.trim();
-        cur.bankHolder  = briHold.value.trim();
-        setSettings(cur);
-        syncInfoCards();
-        showToast('✅ Pengaturan bank disimpan');
-        renderPayInstructionsForCurrentOrder();
-        localStorage.setItem('ws_refresh_trigger', Date.now());
+        
+        const btn = document.getElementById('savePaymentSettings');
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Menyimpan...';
+
+        const newSettings = {
+            bsiAccount: bsiAcc.value.trim(),
+            bsiHolder: bsiHold.value.trim(),
+            bankAccount: briAcc.value.trim(),
+            bankHolder: briHold.value.trim(),
+            bsiName: 'BSI',
+            bankName: 'BRI',
+            waNumber: '6282355551946'
+        };
+
+        try {
+            if (db) {
+                await setDoc(doc(db, "settings", "warkop_config"), newSettings, { merge: true });
+            } else {
+                globalSettings = { ...globalSettings, ...newSettings };
+                syncInfoCards();
+                if (payInstrOrderId) {
+                    const order = globalOrders.find(o => o.id === payInstrOrderId);
+                    if (order) renderPayInstructions(order);
+                }
+            }
+            showToast('✅ Pengaturan bank disimpan');
+        } catch (error) {
+            showToast('❌ Gagal menyimpan: ' + error.message);
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-floppy-disk"></i> Simpan Pengaturan Bank';
+        }
     });
 }
 
-function renderPayInstructionsForCurrentOrder() {
-    if (!payInstrOrderId) return;
-    const order = getOrders().find(o => o.id === payInstrOrderId);
-    if (order) renderPayInstructions(order);
-}
-
 /* =====================================================================
-   9. NAVIGASI MOBILE
+   11. NAVIGASI MOBILE
    ===================================================================== */
 const menuToggle = document.getElementById('menuToggle');
 const navLinks   = document.getElementById('navLinks');
@@ -1049,33 +1257,8 @@ menuToggle.addEventListener('click', e => { e.stopPropagation(); navLinks.classL
 navLinks.querySelectorAll('a').forEach(link => link.addEventListener('click', () => navLinks.classList.remove('active')));
 
 /* =====================================================================
-   10. SINKRONISASI REAL-TIME (CROSS-TAB)
+   12. INISIALISASI AWAL UI
    ===================================================================== */
-window.addEventListener('storage', (e) => {
-    // Mendeteksi jika ada perubahan data dari tab lain
-    if (e.key === KEYS.orders || e.key === 'ws_refresh_trigger') {
-        // Jika Admin sedang buka dashboard, refresh tabel pesanan
-        if (session && session.role === 'admin' && adminOverlay.classList.contains('open')) {
-            if (!panelOrders.hidden) renderAdminOrders();
-            if (!panelReport.hidden) renderAdminReport();
-        }
-        // Jika Pelanggan sedang buka pesanan saya, refresh status
-        if (session && session.role === 'customer' && document.getElementById('ordersModal').classList.contains('open')) {
-            renderMyOrders();
-        }
-        // Refresh instruksi pembayaran jika sedang terbuka
-        if (document.getElementById('payInstrModal').classList.contains('open') && payInstrOrderId) {
-            const updatedOrder = getOrders().find(o => o.id === payInstrOrderId);
-            if (updatedOrder) renderPayInstructions(updatedOrder);
-        }
-    }
-});
-
-/* =====================================================================
-   11. INISIALISASI
-   ===================================================================== */
-renderMenuCards();
 renderCart();
 updateCartUI();
 updateAuthUI();
-syncInfoCards();
